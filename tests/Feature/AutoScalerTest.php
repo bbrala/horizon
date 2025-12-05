@@ -148,6 +148,45 @@ class AutoScalerTest extends IntegrationTest
         $this->assertSame(2, $supervisor->processPools['second']->totalProcessCount());
     }
 
+    public function test_scaler_can_scale_down_to_zero_when_min_processes_is_zero()
+    {
+        [$scaler, $supervisor] = $this->with_scaling_scenario(2, [
+            'first' => ['current' => 1, 'size' => 0, 'runtime' => 0],
+            'second' => ['current' => 1, 'size' => 0, 'runtime' => 0],
+        ], ['minProcesses' => 0]);
+
+        $scaler->scale($supervisor);
+
+        $this->assertSame(0, $supervisor->processPools['first']->totalProcessCount());
+        $this->assertSame(0, $supervisor->processPools['second']->totalProcessCount());
+    }
+
+    public function test_scaler_scales_back_up_from_zero_when_jobs_arrive()
+    {
+        $queue = Mockery::mock(QueueFactory::class);
+        $metrics = Mockery::mock(MetricsRepository::class);
+
+        $queue->shouldReceive('connection')->with('redis')->andReturnSelf();
+        $queue->shouldReceive('readyNow')->with('first')->andReturn(0, 1);
+        $metrics->shouldReceive('runtimeForQueue')->with('first')->andReturn(1);
+
+        $scaler = new AutoScaler($queue, $metrics);
+
+        $options = new SupervisorOptions('name', 'redis', 'first');
+        $options->balance = 'auto';
+        $options->maxProcesses = 2;
+        $options->minProcesses = 0;
+
+        $supervisor = new Supervisor($options);
+        $supervisor->processPools = collect(['first' => new Fakes\FakePool('first', 0)]);
+
+        $scaler->scale($supervisor);
+        $this->assertSame(0, $supervisor->processPools['first']->totalProcessCount());
+
+        $scaler->scale($supervisor);
+        $this->assertSame(1, $supervisor->processPools['first']->totalProcessCount());
+    }
+
     /**
      * @return array{0: AutoScaler, 1: Supervisor}
      */
